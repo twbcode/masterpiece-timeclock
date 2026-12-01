@@ -437,8 +437,8 @@ a.loc .ico { flex: none; }
 
 <script>
 /* ================================================================================================
-   Hours and payroll math, shared by the time clock page and the private server, so the Thursday
-   5 PM email shows exactly what the page shows. Dates are worked out in the office's local time.
+   Hours and payroll math, shared by the time clock page and the private server, so the
+   Friday 3 PM email shows exactly what the page shows. Dates are worked out in the office's local time.
    ctx: { off(t) -> minutes behind UTC (like Date.getTimezoneOffset), now() -> ms,
           settings() -> settings object, rows(dir) -> [{ name, o }] for the records directly in that folder }
    ================================================================================================ */
@@ -551,11 +551,12 @@ function MpcPay(ctx) {
   function snapOf(w) { return { reg: w.reg, ot: w.ot, pto: w.pto, sick: w.sick, holiday: w.holiday, total: w.total }; }
 
   /* ---------- payroll ----------
-     Doing payroll locks the week and saves the hours paid. When it's done before the week is over (Thursday),
+     Doing payroll locks the week and saves the hours paid. When it's done before the week is over (by Friday afternoon),
      the rest of the week is estimated. Once the real times are in, any difference is added to the next payroll. */
   function weekOver(wk) { return now() >= startOf(addKey(wk, 5)); }                         // from Saturday morning
   function paidEarly(meta, wk) { return !!(meta && meta.locked && meta.lock.created < startOf(addKey(wk, 5))); }
-  function thursday5pm(wk) { return startOf(addKey(wk, 3)) + 17 * 3600000; }
+  var DUE_DAY = 4, DUE_HOUR = 15, DUE_LABEL = "3 PM Friday";                   // payroll is due (and emailed) Friday at 3 PM, office time
+  function payDue(wk) { return startOf(addKey(wk, DUE_DAY)) + DUE_HOUR * 3600000; }
   function carriedFor(empId, wk, exceptWk) {   // corrections for wk already put into later payrolls
     var sum = ZERO(), where = [], top = weekOf(now());
     for (var x = shiftWeek(wk, 1), n = 0; x <= top && n < 12; x = shiftWeek(x, 1), n++) {
@@ -614,7 +615,8 @@ function MpcPay(ctx) {
     var off = d.entries.filter(function (x) { return x.cat === "pto" || x.cat === "sick" || x.cat === "holiday"; }).reduce(function (a, x) { return a + x.hours; }, 0);
     var doneToday = k === today && d.pairs.length && !d.pairs.some(function (p) { return p.live || p.bad; });
     if (doneToday) return r2(d.worked);
-    return Math.max(0, typicalDay(w.emp, wk, i) - off);
+    var usual = Math.max(0, typicalDay(w.emp, wk, i) - off);
+    return k === today ? Math.max(usual, Math.ceil((d.worked + liveHours(w, k)) * 4) / 4) : usual;   // today: at least what's worked so far
   }
   function payPeople(wk, emps) {
     return emps.filter(function (e) { return e.hourly !== false; }).map(function (e) { return weekFor(e, wk); })
@@ -657,7 +659,7 @@ function MpcPay(ctx) {
     }).sort(function (a, b) { return fullName(a.emp).localeCompare(fullName(b.emp)); });
     var estDays = []; rows.forEach(function (r) { Object.keys(r.s.est || {}).forEach(function (k) { if (estDays.indexOf(k) < 0) estDays.push(k); }); }); estDays.sort();
     var by = find(meta.lock.by);
-    return { wk: wk, rows: rows, estDays: estDays, by: meta.lock.by, byName: by ? fullName(by) : (meta.lock.auto ? "the time clock (automatically at 5 PM Thursday)" : ""), at: meta.lock.created };
+    return { wk: wk, rows: rows, estDays: estDays, by: meta.lock.by, byName: by ? fullName(by) : (meta.lock.auto ? "the time clock (automatically at " + DUE_LABEL + ")" : ""), at: meta.lock.created };
   }
   function payNote(r) {
     var est = Object.keys(r.s.est || {}).sort();
@@ -697,7 +699,7 @@ function MpcPay(ctx) {
     dayKey: dayKey, addKey: addKey, weekOf: weekOf, weekDays: weekDays, fridayOf: fridayOf, shiftWeek: shiftWeek, startOf: startOf,
     fmtTime: fmtTime, fmtDay: fmtDay, fmtDate: fmtDate, fmtLong: fmtLong, fmtStamp: fmtStamp, shortDay: shortDay, weekLc: weekLc, weekRange: weekRange,
     eventsFor: eventsFor, metaFor: metaFor, holidaysIn: holidaysIn, computeWeek: computeWeek, weekFor: weekFor, snapOf: snapOf,
-    weekOver: weekOver, paidEarly: paidEarly, thursday5pm: thursday5pm, carriedFor: carriedFor, payState: payState, correctionsFor: correctionsFor, correctionsAll: correctionsAll,
+    weekOver: weekOver, paidEarly: paidEarly, payDue: payDue, DUE_LABEL: DUE_LABEL, DUE_DAY: DUE_DAY, DUE_HOUR: DUE_HOUR, carriedFor: carriedFor, payState: payState, correctionsFor: correctionsFor, correctionsAll: correctionsAll,
     typicalDay: typicalDay, estimateDays: estimateDays, suggestFor: suggestFor, payPeople: payPeople, soFar: soFar, makeSnapshot: makeSnapshot, paidNotice: paidNotice,
     payrollData: payrollData, payNote: payNote, payrollHtml: payrollHtml, payrollCsv: payrollCsv };
 }
@@ -721,7 +723,7 @@ function mpcFolders(rows) {   // rows: [{ path, data }]
      - the browser preview and the automated tests, with records kept in the browser.
    It decides who may read and change what. Passwords are checked here, never on the computer.
    ================================================================================================ */
-var MPC_SERVER_VERSION = 3;
+var MPC_SERVER_VERSION = 4;
 
 /* ---------- SHA-256 (plain JavaScript, so it gives the same answer everywhere) ---------- */
 function mpcSha256(ascii) {
@@ -758,7 +760,7 @@ function mpcSha256(ascii) {
 }
 
 /* env: { now(), rand(nBytes) -> hex, cacheGet(k), cachePut(k, v, seconds), cacheDel(k),
-          tzOff(t) -> the office's minutes behind UTC, sendMail({ to, subject, html, csv: {name, text}, pdf: {name, html} }), ensureTrigger() -> true when the Thursday email is scheduled }
+          tzOff(t) -> the office's minutes behind UTC, sendMail({ to, subject, html, csv: {name, text}, pdf: {name, html} }), ensureTrigger() -> true when the Friday payroll email is scheduled }
    store: { all() -> [{path, data, seq}], get(path) -> {path,data,seq}|null, put(path, dataString) -> seq, del(path) } */
 function MpcServer(store, env) {
   var PW_ROUNDS = 1500;
@@ -1068,7 +1070,7 @@ function MpcServer(store, env) {
     return { rows: store.all().filter(function (r) { return !/^(auth|sys)\//.test(r.path); }).map(cleanRow), made: env.now() };
   };
 
-  /* ---------- the payroll email (Thursday 5 PM, office time) ---------- */
+  /* ---------- the payroll email (Friday 3 PM, office time) ---------- */
   function payTools() {
     var Pay = typeof MpcPay !== "undefined" ? MpcPay : require("./pay_core.js").MpcPay;
     var Fold = typeof mpcFolders !== "undefined" ? mpcFolders : require("./pay_core.js").mpcFolders;
@@ -1079,21 +1081,21 @@ function MpcServer(store, env) {
     var to = payrollEmail(); if (!to) fail("Add the email address for payroll sheets in Settings first.", "noemail");
     var P = payTools(), meta = P.metaFor(wk); if (!meta.locked) fail("Payroll for that week isn't done yet.", "notdone");
     var data = P.payrollData(meta, wk, employees()), sheet = P.payrollHtml(data, {}), when = P.fmtDate(P.fridayOf(wk));
-    var intro = kind === "auto" ? "Payroll wasn't done in the time clock by 5 PM Thursday, so it was done automatically with each person's usual hours for the days still to come. To change it, unlock the week in Time Cards and do payroll again; the new sheet is emailed right away."
+    var intro = kind === "auto" ? "Payroll wasn't run in the time clock by " + P.DUE_LABEL + ", so it was run automatically. Hours worked so far are included, and the rest of the week is estimated from each person's usual hours. To change it, unlock the week in Time Cards and run payroll again; the updated sheet is emailed right away."
       : kind === "update" ? "This replaces the payroll sheet sent earlier for this week."
       : "Here are this week's payroll hours from the Masterpiece Time Clock.";
     var css = "body{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:13px}h1{font-size:20px;margin:0}.rp-head{border-bottom:2px solid #111;padding-bottom:8px;margin-bottom:10px}.rp-meta{display:block;color:#444;margin-top:6px}.rp-meta span,.rp-meta b{display:block}" +
       ".rp-t{border-collapse:collapse;width:100%;margin:8px 0}.rp-t th,.rp-t td{border:1px solid #bbb;padding:5px 7px;text-align:left;vertical-align:top}.rp-t th{background:#f0f0f0;font-size:11px;text-transform:uppercase}.num{text-align:right;white-space:nowrap}" +
       "tfoot td{background:#f6f6f6;font-weight:bold}.rp-sub{font-size:11px;color:#555}.rp-callout{padding:8px 10px;border:1px solid #d9b45a;background:#fdf6e3}.rp-h{font-size:15px;margin:14px 0 4px}";
     var page = "<!doctype html><html><head><meta charset=\"utf-8\"><style>" + css + "</style></head><body>" + sheet + "</body></html>";
-    env.sendMail({ to: to, subject: "Payroll hours: week ending " + when + (kind === "auto" ? " (done automatically)" : kind === "update" ? " (updated)" : ""),
+    env.sendMail({ to: to, subject: "Payroll hours: week ending " + when + (kind === "auto" ? " (run automatically)" : kind === "update" ? " (updated)" : ""),
       html: "<!doctype html><html><head><meta charset=\"utf-8\"><style>" + css + "</style></head><body><p>" + intro + "</p>" + sheet + "<p style=\"color:#666;font-size:12px\">The spreadsheet and PDF are attached. Sent by the Masterpiece Time Clock.</p></body></html>",
       csv: { name: "Payroll hours week ending " + P.fridayOf(wk) + ".csv", text: P.payrollCsv(data) },
       pdf: { name: "Payroll hours week ending " + P.fridayOf(wk) + ".pdf", html: page } });
     save("sys/emailed-" + wk, { t: env.now(), lock: meta.lock.created, kind: kind, to: to });
     return { to: to };
   }
-  function autoPayroll(wk) {   // payroll not done by 5 PM Thursday: do it with the usual estimates, like the page would
+  function autoPayroll(wk) {   // payroll not run by the deadline: run it with the usual estimates, like the page would
     var P = payTools(), now = env.now(), emps = employees();
     var people = P.payPeople(wk, emps), estDays = P.estimateDays(wk);
     var byId = {}; people.forEach(function (w) { byId[w.emp.id] = w; });
@@ -1101,24 +1103,26 @@ function MpcServer(store, env) {
     save("events/" + wk + "/_week/" + now + "-" + id() + ".json", { created: now, by: "", type: "lock", snapshot: snapshot, early: estDays.length > 0, auto: true });
     people.forEach(function (w) { if (w.emp.active !== false && snapshot[w.emp.id]) save("notes/" + w.emp.id + "/" + now + "-" + id() + ".json", { t: now, text: P.paidNotice(snapshot[w.emp.id], wk), link: null, read: false }); });
     emps.filter(function (e) { return e.admin && e.active !== false; }).forEach(function (m) {
-      save("notes/" + m.id + "/" + now + "-" + id() + ".json", { t: now, text: "Payroll for " + P.weekLc(wk) + " wasn't done by 5 PM Thursday, so the time clock did it with the usual estimates and emailed the sheet. To change it, unlock the week and do payroll again.", link: { v: "manage", tab: "cards", wk: wk }, read: false });
+      save("notes/" + m.id + "/" + now + "-" + id() + ".json", { t: now, text: "Payroll for " + P.weekLc(wk) + " wasn't run by " + P.DUE_LABEL + ", so the time clock ran it with the usual estimates and emailed the sheet. To change it, unlock the week and run payroll again.", link: { v: "manage", tab: "cards", wk: wk }, read: false });
     });
-    save("change log/" + now + "-" + id() + ".json", { t: now, by: "", text: "Payroll for " + P.weekLc(wk) + " was done automatically at 5 PM Thursday" + (estDays.length ? " (" + estDays.map(P.fmtDay).join(", ") + " estimated)" : "") });
+    save("change log/" + now + "-" + id() + ".json", { t: now, by: "", text: "Payroll for " + P.weekLc(wk) + " was run automatically at " + P.DUE_LABEL + (estDays.length ? " (" + estDays.map(P.fmtDay).join(", ") + " estimated)" : "") });
   }
-  function cronThursday() {
+  function cronPayroll() {
+    if (env.ensureTrigger) env.ensureTrigger();                 // moves a schedule from an older version to the current day and time
     if (!payrollEmail()) return { skipped: "no payroll email set" };
     var P = payTools(), wk = P.weekOf(env.now()), auto = false;
+    if (env.now() < P.payDue(wk) - 20 * 60000) return { skipped: "not payroll time yet" };   // Google runs it within about 15 minutes of 3 PM
     if (!P.metaFor(wk).locked) { autoPayroll(wk); auto = true; }
     return sendPayroll(wk, auto ? "auto" : obj("sys/emailed-" + wk) ? "update" : "done");
   }
-  A.emailPayroll = function (req) {          // after payroll is done or redone past 5 PM Thursday: send it now
+  A.emailPayroll = function (req) {          // after payroll is run or redone past the deadline: send it now
     session(req, true);
     return sendPayroll(String(req.wk || ""), obj("sys/emailed-" + req.wk) ? "update" : "done");
   };
   A.testEmail = function (req) {
     session(req, true);
     var to = payrollEmail(); if (!to) fail("Type the email address and save it first.", "noemail");
-    env.sendMail({ to: to, subject: "Masterpiece Time Clock: test email", html: "<p>This is a test from the Masterpiece Time Clock. Payroll sheets will be sent to this address each Thursday at 5 PM (Boise time).</p>" });
+    env.sendMail({ to: to, subject: "Masterpiece Time Clock: test email", html: "<p>This is a test from the Masterpiece Time Clock. Payroll sheets will be sent to this address each Friday at 3 PM (Boise time).</p>" });
     return { to: to, scheduled: env.ensureTrigger ? !!env.ensureTrigger() : false };
   };
 
@@ -1138,7 +1142,7 @@ function MpcServer(store, env) {
       } catch (e) { return { ok: false, error: e.message || String(e), code: e.code || "error" }; }
     },
     weekOf: weekOf,
-    cron: function () { try { return { ok: true, r: cronThursday() }; } catch (e) { return { ok: false, error: e.message || String(e), code: e.code || "error" }; } },
+    cron: function () { try { return { ok: true, r: cronPayroll() }; } catch (e) { return { ok: false, error: e.message || String(e), code: e.code || "error" }; } },
   };
 }
 if (typeof module !== "undefined") module.exports = { MpcServer: MpcServer, mpcSha256: mpcSha256 };
@@ -1175,7 +1179,7 @@ function MpcMockServer(ns) {
 (() => {
 "use strict";
 /* ================================================================ basics */
-const APP_VERSION = "2.3.2";
+const APP_VERSION = "2.4.0";
 const ROOT_NAME = "Masterpiece Time Clock";
 const SEAL_SALT = "mpc-timeclock-seal-v1";
 const OT_LIMIT = 40;                       // hours worked in a week before overtime
@@ -1253,7 +1257,7 @@ async function api(a, body = {}) {
 }
 /* the local copy */
 const Mirror = { rows: new Map(), seq: 0, v: 0, clear() { this.rows.clear(); this.seq = 0; this.v++; }, set(k, d) { this.rows.set(k, d); this.v++; } };
-/* the hours and payroll math (shared with the server, so the Thursday email matches this page) */
+/* the hours and payroll math (shared with the server, so the Friday email matches this page) */
 let folders = { v: -1, f: null };
 const PAY = MpcPay({ off: (t) => new Date(t).getTimezoneOffset(), now: () => Date.now(), settings: () => D.settings,
   rows: (dir) => { if (folders.v !== Mirror.v) folders = { v: Mirror.v, f: mpcFolders([...Mirror.rows].map(([path, data]) => ({ path, data }))) }; return folders.f(dir); } });
@@ -1408,9 +1412,10 @@ async function computeTodos(emp) {
       const need = now.getMonth() >= 10 && has(y) && !has(y + 1) ? y + 1 : !has(y) && has(y - 1) ? y : 0;
       if (need) out.push({ key: "hol:" + need, t: need > y ? new Date(y, 10, 1).getTime() : new Date(y, 0, 1).getTime(), text: "Choose the paid holidays for " + need + ". Until you do, no holiday hours will be added in " + need + ".", link: { v: "manage", tab: "settings", open: "hol", year: need } });
     }
-    if (now.getDay() === 4 || now.getDay() === 5) {
-      const m0 = await weekMeta(thisWk);
-      if (!m0.locked) out.push({ key: "pay:" + thisWk, t: new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(), text: "Payroll day: run payroll for " + weekLc(thisWk) + ".", link: { v: "manage", tab: "cards", wk: thisWk } });
+    if (now.getDay() === 4 || (now.getDay() === 5 && Date.now() < PAY.payDue(thisWk))) {
+      const m0 = await weekMeta(thisWk), fri = now.getDay() === 5;
+      if (!m0.locked) out.push({ key: "pay:" + thisWk + (fri ? ":fri" : ":thu"), t: new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(),
+        text: (fri ? "Payroll is due today by 3 PM" : "Payroll is due tomorrow by 3 PM") + ": run payroll for " + weekLc(thisWk) + ". If it isn't run by then, the time clock runs it automatically.", link: { v: "manage", tab: "cards", wk: thisWk } });
     }
     for (const n of [0, -1, -2, -3]) {
       const wk = shiftWeek(thisWk, n); const meta = n < 0 ? await weekMeta(wk) : null;
@@ -1430,8 +1435,9 @@ async function computeTodos(emp) {
       if (!((!meta.locked || paidEarly(meta, wk)) && w.total > 0 && !(w.signed && !w.changedAfterSign))) continue;
       const day = now.getDay(), today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
       if (n < 0) out.push({ key: "confirm:" + wk, t: fromKey(fridayOf(wk)).getTime(), text: "Please review and confirm your hours for " + weekLc(wk) + ".", link: { v: "me", wk } });
-      else if (day === 4) out.push({ key: "confirm:" + wk + ":thu", t: today0, text: "Payroll is processed today at 5 PM. Please review and confirm your hours so far this week.", link: { v: "me", wk } });
-      else if (day === 5 || day === 6 || day === 0) out.push({ key: "confirm:" + wk + ":fri", t: today0, text: "Please review and confirm your hours for this week.", link: { v: "me", wk } });
+      else if (day === 4) out.push({ key: "confirm:" + wk + ":thu", t: today0, text: "Please review and confirm your hours for this week. Payroll is processed tomorrow at 3 PM.", link: { v: "me", wk } });
+      else if (day === 5 && Date.now() < PAY.payDue(wk)) out.push({ key: "confirm:" + wk + ":fri", t: today0, text: "Payroll is processed today at 3 PM. Please review and confirm your hours so far this week.", link: { v: "me", wk } });
+      else if (day === 5 || day === 6 || day === 0) out.push({ key: "confirm:" + wk + ":fri2", t: today0, text: "Please review and confirm your hours for this week.", link: { v: "me", wk } });
     }
   }
   return out;
@@ -1452,7 +1458,7 @@ function drawBell() {
   const P = $("#bell-panel");
   P.innerHTML = '<div class="bp-head"><b>Notifications</b>' + (bellItems.some(x => !x.read) ? '<button class="btn btn-text mini" type="button" id="bp-all">Mark all read</button>' : "") + '</div>' +
     (bellItems.length ? bellItems.map((x, i) => '<div class="note-item' + (x.read ? " read" : "") + '"><span class="ud"></span><div>' + (x.todo ? '<div class="task">Action needed</div>' : "") +
-      '<div class="nt">' + esc(x.text) + '</div><div class="nm">' + (x.t ? esc(fmtStamp(x.t)) : "") + '</div>' +
+      '<div class="nt">' + esc(x.text) + '</div><div class="nm">' + (x.t ? esc((d => d.getHours() || d.getMinutes() ? fmtStamp(x.t) : fmtDay(dayKey(d)))(new Date(x.t))) : "") + '</div>' +
       '<div class="na">' + (x.link ? '<button class="btn btn-primary mini" type="button" data-nopen="' + i + '">Open</button>' : "") + (!x.read ? '<button class="btn btn-secondary mini" type="button" data-nread="' + i + '">Mark read</button>' : "") + '</div></div></div>').join("")
       : '<div class="bp-empty">No new notifications.</div>');
   $$("[data-nread]", P).forEach(b => b.addEventListener("click", (e) => { e.stopPropagation(); markRead([bellItems[+b.dataset.nread]]); }));
@@ -1593,7 +1599,7 @@ function viewOwner() {
   centerCard('<div class="card-head"><span class="section-title">Owner setup</span><h2>Connect the private server</h2>' +
     '<p class="muted">Do this once, after following the setup steps. It makes the manager\'s link.</p></div>' +
     '<div class="field"><label>1. The server code</label><div class="row"><button class="btn btn-secondary" type="button" id="copycode">Copy the server code</button><a class="btn btn-text" href="Code.gs.txt" target="_blank" rel="noopener">Open it instead</a></div>' +
-    '<p class="hint">When Google asks for permission, allow all of it: the spreadsheet holds the records, and sending email and running on a schedule are for the Thursday 5 PM payroll email.</p></div>' +
+    '<p class="hint">When Google asks for permission, allow all of it: the spreadsheet holds the records, and sending email and running on a schedule are for the Friday 3 PM payroll email.</p></div>' +
     '<div class="field"><label for="surl">2. Paste the Web app address from Google (it ends in /exec)</label><input type="text" id="surl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></div>' +
     '<p class="err" id="serr"></p><button class="btn btn-primary btn-lg btn-block" type="button" id="sgo">Connect</button>');
   $("#copycode").addEventListener("click", async () => {
@@ -1745,7 +1751,7 @@ async function viewHome() {
     if (!!b.device.phone !== !!Conn.phone) { Conn.phone = !!b.device.phone; saveConn(); }
     if (b.device.phone && b.people.length === 1) return go("signin", { id: b.people[0].id, phone: true });
     const now = new Date();
-    view().innerHTML = (D.serverVersion && D.serverVersion < 3 ? '<div class="note warn" style="margin-bottom:14px"><b>Server update required</b><span>Some features won\'t work until the owner updates the server code in Apps Script and deploys a new version (Deploy → Manage deployments → Edit → New version).</span></div>' : "") + '<div class="now"><div class="now-time" id="now-time">' + fmtTime(now) + '</div><div class="now-date">' + esc(fmtLong(dayKey(now))) + '</div></div>' +
+    view().innerHTML = (D.serverVersion && D.serverVersion < 4 ? '<div class="note warn" style="margin-bottom:14px"><b>Server update required</b><span>Some features won\'t work until the owner updates the server code in Apps Script and deploys a new version (Deploy → Manage deployments → Edit → New version).</span></div>' : "") + '<div class="now"><div class="now-time" id="now-time">' + fmtTime(now) + '</div><div class="now-date">' + esc(fmtLong(dayKey(now))) + '</div></div>' +
       (b.people.length ? '<div class="card-head" style="text-align:center"><h3>Select your name to clock in or out</h3></div>' : '<div class="empty"><b>No employees yet</b><span class="muted">Managers can invite employees from the Team page.</span></div>') +
       '<div class="tiles">' + b.people.map(e => {
         const chip = !e.hourly ? '<span class="chip out">Manager</span>' : e.inSince ? '<span class="chip in">In since ' + fmtTime(e.inSince) + '</span>' : '<span class="chip out">Out</span>';
@@ -1904,7 +1910,7 @@ async function viewMe(opts = {}) {
       (isIn ? 'Clocked in since <b>' + fmtTime(w.clockedIn.at) + '</b>' : 'You\'re <b>clocked out</b>') + '</p></div>' +
       '<button class="bigbtn ' + (isIn ? "out" : "in") + '" type="button" id="punch">' + (isIn ? "Clock out" : "Clock in") + '</button>' +
       (Conn.phone ? '<p class="hint" style="flex-basis:100%">Your location is recorded each time you clock in or out on this phone.</p>' : "") + '</div>' : "") +
-    (due ? '<div class="note warn"><b>Please confirm your hours</b><span>' + (now.getDay() === 4 ? "Payroll is processed today at 5 PM. Review your hours so far this week, then confirm them." : "Review this week's hours, then confirm them.") + '</span><div class="row" style="margin-top:8px"><button class="btn btn-primary mini" type="button" id="confirm-top">Confirm my hours</button></div></div>' : "") +
+    (due ? '<div class="note warn"><b>Please confirm your hours</b><span>' + (now.getDay() === 5 && Date.now() < PAY.payDue(wk) ? "Payroll is processed today at 3 PM. Review your hours so far this week, then confirm them." : "Review this week's hours, then confirm them.") + '</span><div class="row" style="margin-top:8px"><button class="btn btn-primary mini" type="button" id="confirm-top">Confirm my hours</button></div></div>' : "") +
     (w.issues.length ? '<div class="note warn"><b>Missed punch</b><span>' + w.issues.map(x => esc(issueText(x))).join("<br>") + '</span><div class="row" style="margin-top:8px"><button class="btn btn-primary mini" type="button" id="fix-now">Request a correction</button></div></div>' : "") +
     '<div class="card"><div class="wk-nav"><button class="navbtn" id="prev" aria-label="Previous week">‹</button><div><div class="lbl">' + esc(weekLabel(wk)) + '</div><div class="sub">' + esc(weekRange(wk)) + (meta.locked ? (open ? " · Submitted to payroll" : " · Paid") : "") + '</div></div>' +
     '<button class="navbtn" id="next" aria-label="Next week"' + (cur ? " disabled" : "") + '>›</button></div>' +
@@ -2021,7 +2027,7 @@ async function requestFix(emp, wk) {
 async function viewManage(opts = {}) {
   if (!S.emp || !S.emp.admin) return go("home");
   const tab = ["cards", "team", "reports", "settings"].includes(opts.tab) ? opts.tab : "cards";
-  if (tab === "cards") { try { await syncNow(); } catch (_) {} }   // pick up payroll done by the 5 PM email and punches from other computers
+  if (tab === "cards") { try { await syncNow(); } catch (_) {} }   // pick up payroll run by the Friday 3 PM email and punches from other computers
   await loadEmps();
   view().innerHTML = navBar(tab) + '<div id="pane" style="display:grid;gap:18px"></div>';
   wireNav();
@@ -2092,7 +2098,7 @@ async function download(name, text, type = "text/csv") {
 
 /* ================================================================ payroll (for the payroll company)
    Doing payroll locks the week and saves the hours paid. When payroll is done before the week is over
-   (on Thursday), the rest of the week is estimated. Once the real times are in, any difference is added
+   (by Friday at 3 PM), the rest of the week is estimated. Once the real times are in, any difference is added
    to the next payroll automatically, as a correction for that week. */
 const { PK, ZERO, sgn, weekOver, paidEarly, shortDay, carriedFor, payState, correctionsFor } = PAY;
 const monthKey = (d) => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
@@ -2134,10 +2140,10 @@ async function doPayroll(wk, ws) {
 const payrollData = (meta, wk) => PAY.payrollData(meta, wk, D.emps);
 const payrollHtml = (P) => PAY.payrollHtml(P, { logo: "brand/masterpiece-logo.svg" });
 const payrollCsv = PAY.payrollCsv;
-/* the sheet is emailed at 5 PM Thursday; payroll done (or redone) after that is emailed right away */
+/* the sheet is emailed at 3 PM Friday; payroll run (or redone) after that is emailed right away */
 async function mailIfLate(wk) {
   if (!(D.settings && D.settings.payrollEmail)) return;
-  if (Date.now() < PAY.thursday5pm(wk)) { toast("Payroll complete. The sheet will be emailed to " + D.settings.payrollEmail + " at 5 PM Thursday.", 5000); return; }
+  if (Date.now() < PAY.payDue(wk)) { toast("Payroll complete. The sheet will be emailed to " + D.settings.payrollEmail + " at 3 PM Friday.", 5000); return; }
   try { const r = await api("emailPayroll", { wk }); toast("Payroll complete. The sheet was emailed to " + r.to + ".", 5000); }
   catch (e) { toast("Payroll complete, but the email couldn't be sent: " + e.message, 7000); }
 }
@@ -2159,7 +2165,7 @@ async function viewPayroll({ wk }) {
   view().innerHTML = navBar("cards") +
     '<div class="page-head no-print"><button class="btn btn-text" type="button" id="back">← Back to Time Cards</button><div class="row"><button class="btn btn-secondary" type="button" id="pcsv">Download spreadsheet</button><button class="btn btn-primary" type="button" id="pprint">Print</button></div></div>' +
     '<div class="card report">' + payrollHtml(P) + '</div>' +
-    '<p class="hint no-print">' + (D.settings && D.settings.payrollEmail ? "This sheet is emailed to " + esc(D.settings.payrollEmail) + " at 5 PM Thursday, or immediately if payroll is run after that time. " : "") + 'You can also print it, save it as a PDF from the print dialog or download the spreadsheet. It remains available under Time Cards for this week.</p>';
+    '<p class="hint no-print">' + (D.settings && D.settings.payrollEmail ? "This sheet is emailed to " + esc(D.settings.payrollEmail) + " at 3 PM Friday, or immediately if payroll is run after that time. " : "") + 'You can also print it, save it as a PDF from the print dialog or download the spreadsheet. It remains available under Time Cards for this week.</p>';
   wireNav();
   $("#back").addEventListener("click", () => go("manage", { tab: "cards", wk }));
   $("#pprint").addEventListener("click", () => printHtml(payrollHtml(P)));
@@ -2554,7 +2560,7 @@ async function paneSettings(P, year, open) {
     ["hol", "Paid holidays", nHol + " paid holiday" + (nHol === 1 ? "" : "s") + " in " + year + ". Add, edit or remove holidays."],
     ["log", "Change history", "Every change a manager has made to time cards, holidays and settings."],
     ["round", "Rounding clock times", r ? "Rounded to the nearest " + r + " minutes" : "Exact, to the minute"],
-    ["email", "Payroll email", D.settings.payrollEmail ? "Payroll sheets are emailed to " + D.settings.payrollEmail + " on Thursdays at 5 PM." : "Not set. Add an email address to receive each week's payroll sheet automatically."],
+    ["email", "Payroll email", D.settings.payrollEmail ? "Payroll sheets are emailed to " + D.settings.payrollEmail + " on Fridays at 3 PM." : "Not set. Add an email address to receive each week's payroll sheet automatically."],
     ["code", "Manager password recovery code", "Create a new code if the one from setup is lost."],
   ];
   P.innerHTML = '<div class="card acc-card"><div class="card-head"><h2>Settings</h2><p class="muted">Select a section to view or change it.</p></div>' +
@@ -2572,7 +2578,7 @@ function paneSettingsCore(P) {
   const r = Number(D.settings.round) || 0;
   P.innerHTML = '<div class="card" data-sec="round"><div class="card-head"><h3>Rounding</h3><p class="muted">Choose how clock-in and clock-out times are counted toward hours. Exact times are always kept on the time card.</p></div>' +
     '<div class="field" style="max-width:320px"><select id="round"><option value="0"' + (r === 0 ? " selected" : "") + '>Exact, to the minute</option><option value="5"' + (r === 5 ? " selected" : "") + '>Nearest 5 minutes</option><option value="15"' + (r === 15 ? " selected" : "") + '>Nearest 15 minutes</option></select></div></div>' +
-    '<div class="card" data-sec="email"><div class="card-head"><h3>Payroll email</h3><p class="muted">Every Thursday at 5 PM (Boise time), the week\'s payroll sheet is emailed here with the spreadsheet and a PDF attached. If payroll hasn\'t been run by then, the time clock runs it using each person\'s usual hours for Friday. To make changes, unlock the week and run payroll again. The updated sheet is emailed immediately.</p></div>' +
+    '<div class="card" data-sec="email"><div class="card-head"><h3>Payroll email</h3><p class="muted">Every Friday at 3 PM (Boise time), the week\'s payroll sheet is emailed here with the spreadsheet and a PDF attached. If payroll hasn\'t been run by then, the time clock runs it automatically: hours worked so far count, and the rest of Friday is estimated from each person\'s usual hours. To make changes, unlock the week and run payroll again. The updated sheet is emailed immediately.</p></div>' +
     '<div class="field" style="max-width:420px"><label for="pmail">Send payroll sheets to</label><input type="email" id="pmail" autocomplete="email" value="' + esc(D.settings.payrollEmail || "") + '" placeholder="name@example.com"></div>' +
     '<div class="row"><button class="btn btn-primary" type="button" id="pmail-save">Save</button><button class="btn btn-secondary" type="button" id="pmail-test">Send a test email</button></div><p class="hint" id="pmail-msg"></p></div>' +
     '<div class="card" data-sec="code"><div class="card-head"><h3>Manager recovery code</h3><p class="muted">The code saved during setup lets a manager reset a forgotten password. If it\'s lost, create a new one here. The old code will stop working.</p></div><div><button class="btn btn-secondary" type="button" id="recode">Create new recovery code</button></div></div>' +
@@ -2590,7 +2596,7 @@ function paneSettingsCore(P) {
   });
   $("#pmail-test").addEventListener("click", async () => {
     $("#pmail-msg").textContent = "Sending…";
-    try { const r = await api("testEmail"); $("#pmail-msg").textContent = "Sent to " + r.to + ". Check the inbox and the spam folder." + (r.scheduled ? "" : " The Thursday schedule couldn't be turned on: in Apps Script, run setUpThursdayEmail once."); }
+    try { const r = await api("testEmail"); $("#pmail-msg").textContent = "Sent to " + r.to + ". Check the inbox and the spam folder." + (r.scheduled ? "" : " The Friday schedule couldn't be turned on: in Apps Script, run setUpPayrollEmail once."); }
     catch (e) { $("#pmail-msg").textContent = e.message; }
   });
   $("#recode").addEventListener("click", async () => {
