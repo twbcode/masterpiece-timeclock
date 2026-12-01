@@ -285,7 +285,7 @@ function mpcFolders(rows) {   // rows: [{ path, data }]
      - the browser preview and the automated tests, with records kept in the browser.
    It decides who may read and change what. Passwords are checked here, never on the computer.
    ================================================================================================ */
-var MPC_SERVER_VERSION = 4;
+var MPC_SERVER_VERSION = 5;
 
 /* ---------- SHA-256 (plain JavaScript, so it gives the same answer everywhere) ---------- */
 function mpcSha256(ascii) {
@@ -592,13 +592,26 @@ function MpcServer(store, env) {
     var code = env.rand(12);
     var inv = { code: code, role: req.role === "manager" ? "manager" : req.role === "device" ? "device" : "employee", phone: !!req.phone, name: String(req.name || "").slice(0, 60), created: env.now(), used: null };
     if (inv.role === "device") inv.used = "device";
+    var to = String(req.email || "").trim(), sent = null;
+    if (to && inv.role !== "device") {
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) fail("Enter a valid email address.");
+      var link = String(req.site || "").replace(/[#?].*$/, "") + "#join=" + encodeURIComponent(String(req.server || "")) + "~" + code;
+      if (String(req.server) !== "mock" && !(/^https:\/\//.test(link) && /^https:\/\/script\.google(usercontent)?\.com\//.test(String(req.server || "")))) fail("The invitation link isn't valid.");
+      var first = inv.name.split(" ")[0], e = function (t) { return String(t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+      env.sendMail({ to: to, subject: "Your Masterpiece Time Clock invitation", html:
+        "<p>Hi" + (first ? " " + e(first) : "") + ",</p><p>You've been invited to the Masterpiece Time Clock. " + (inv.phone ? "Open this link on your phone" : "Open this link on an office computer") + ", then create your account with your name, position and a 6-digit PIN:</p>" +
+        "<p><a href=\"" + e(link) + "\" style=\"display:inline-block;background:#235c4a;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold\">Create my time clock account</a></p>" +
+        "<p style=\"color:#555;font-size:13px\">If the button doesn't work, copy this link into your browser:<br>" + e(link) + "</p>" +
+        "<p>The link can be used once. After that, select your name on the time clock and enter your PIN." + (inv.phone ? " Tip: add the page to your home screen for quick access." : "") + "</p>" });
+      inv.email = to; inv.sent = env.now(); sent = to;
+    }
     save("invites/" + code, inv);
-    return { code: code };
+    return { code: code, sent: sent };
   };
   A.devices = function (req) {
     session(req, true);
     return { devices: store.all().filter(function (r) { return /^devices\//.test(r.path); }).map(function (r) { return JSON.parse(r.data); }),
-      invites: store.all().filter(function (r) { return /^invites\//.test(r.path); }).map(function (r) { var o = JSON.parse(r.data); return { code: o.code, role: o.role, phone: o.phone, name: o.name, created: o.created, used: o.used }; }) };
+      invites: store.all().filter(function (r) { return /^invites\//.test(r.path); }).map(function (r) { var o = JSON.parse(r.data); return { code: o.code, role: o.role, phone: o.phone, name: o.name, email: o.email || "", created: o.created, used: o.used }; }) };
   };
   A.decideDevice = function (req) {
     session(req, true); var d = obj("devices/" + req.id + ".json"); if (!d) fail("Not found.");

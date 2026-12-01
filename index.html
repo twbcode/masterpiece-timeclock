@@ -135,11 +135,11 @@ dialog .row { justify-content: flex-end; margin-top: 6px; }
 .foot { font-size: 13px; color: var(--faint); text-align: center; }
 
 /* ---------------------------------------------------------------- time clock */
-input[type="password"], input[type="date"], input[type="time"], input[type="number"], select {
+input[type="email"], input[type="password"], input[type="date"], input[type="time"], input[type="number"], select {
   font: inherit; font-size: 16px; color: var(--ink); background: var(--surface); border: 1px solid var(--line-strong);
   border-radius: 10px; padding: 10px 12px; width: 100%; min-width: 0; font-variant-numeric: tabular-nums;
 }
-input[type="password"]:focus, input[type="date"]:focus, input[type="time"]:focus, input[type="number"]:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+input[type="email"]:focus, input[type="password"]:focus, input[type="date"]:focus, input[type="time"]:focus, input[type="number"]:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .narrow { max-width: 520px; margin: 4vh auto 0; width: 100%; }
 .narrow .card { padding: 30px; gap: 18px; }
 .wide { max-width: 1160px; width: 100%; }
@@ -723,7 +723,7 @@ function mpcFolders(rows) {   // rows: [{ path, data }]
      - the browser preview and the automated tests, with records kept in the browser.
    It decides who may read and change what. Passwords are checked here, never on the computer.
    ================================================================================================ */
-var MPC_SERVER_VERSION = 4;
+var MPC_SERVER_VERSION = 5;
 
 /* ---------- SHA-256 (plain JavaScript, so it gives the same answer everywhere) ---------- */
 function mpcSha256(ascii) {
@@ -1030,13 +1030,26 @@ function MpcServer(store, env) {
     var code = env.rand(12);
     var inv = { code: code, role: req.role === "manager" ? "manager" : req.role === "device" ? "device" : "employee", phone: !!req.phone, name: String(req.name || "").slice(0, 60), created: env.now(), used: null };
     if (inv.role === "device") inv.used = "device";
+    var to = String(req.email || "").trim(), sent = null;
+    if (to && inv.role !== "device") {
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) fail("Enter a valid email address.");
+      var link = String(req.site || "").replace(/[#?].*$/, "") + "#join=" + encodeURIComponent(String(req.server || "")) + "~" + code;
+      if (String(req.server) !== "mock" && !(/^https:\/\//.test(link) && /^https:\/\/script\.google(usercontent)?\.com\//.test(String(req.server || "")))) fail("The invitation link isn't valid.");
+      var first = inv.name.split(" ")[0], e = function (t) { return String(t).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+      env.sendMail({ to: to, subject: "Your Masterpiece Time Clock invitation", html:
+        "<p>Hi" + (first ? " " + e(first) : "") + ",</p><p>You've been invited to the Masterpiece Time Clock. " + (inv.phone ? "Open this link on your phone" : "Open this link on an office computer") + ", then create your account with your name, position and a 6-digit PIN:</p>" +
+        "<p><a href=\"" + e(link) + "\" style=\"display:inline-block;background:#235c4a;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:bold\">Create my time clock account</a></p>" +
+        "<p style=\"color:#555;font-size:13px\">If the button doesn't work, copy this link into your browser:<br>" + e(link) + "</p>" +
+        "<p>The link can be used once. After that, select your name on the time clock and enter your PIN." + (inv.phone ? " Tip: add the page to your home screen for quick access." : "") + "</p>" });
+      inv.email = to; inv.sent = env.now(); sent = to;
+    }
     save("invites/" + code, inv);
-    return { code: code };
+    return { code: code, sent: sent };
   };
   A.devices = function (req) {
     session(req, true);
     return { devices: store.all().filter(function (r) { return /^devices\//.test(r.path); }).map(function (r) { return JSON.parse(r.data); }),
-      invites: store.all().filter(function (r) { return /^invites\//.test(r.path); }).map(function (r) { var o = JSON.parse(r.data); return { code: o.code, role: o.role, phone: o.phone, name: o.name, created: o.created, used: o.used }; }) };
+      invites: store.all().filter(function (r) { return /^invites\//.test(r.path); }).map(function (r) { var o = JSON.parse(r.data); return { code: o.code, role: o.role, phone: o.phone, name: o.name, email: o.email || "", created: o.created, used: o.used }; }) };
   };
   A.decideDevice = function (req) {
     session(req, true); var d = obj("devices/" + req.id + ".json"); if (!d) fail("Not found.");
@@ -1179,7 +1192,7 @@ function MpcMockServer(ns) {
 (() => {
 "use strict";
 /* ================================================================ basics */
-const APP_VERSION = "2.4.0";
+const APP_VERSION = "2.5.0";
 const ROOT_NAME = "Masterpiece Time Clock";
 const SEAL_SALT = "mpc-timeclock-seal-v1";
 const OT_LIMIT = 40;                       // hours worked in a week before overtime
@@ -2403,7 +2416,7 @@ async function panePeople(P) {
     '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Position</th><th class="num">PTO balance</th><th class="num">Sick balance</th><th>Status</th><th></th></tr></thead><tbody>' +
     D.emps.map((e, i) => '<tr><td><b>' + esc(fullName(e)) + '</b>' + (e.admin ? ' <span class="tag ok">Manager</span>' : "") + '</td><td>' + esc(e.position || "") + (e.hourly === false ? ' <span class="hint">(not hourly)</span>' : "") + '</td><td class="num">' + hrs(bals[i].pto) + '</td><td class="num">' + hrs(bals[i].sick) + '</td><td>' + (e.active === false ? '<span class="tag">Inactive</span>' : '<span class="tag ok">Active</span>') + '</td>' +
       '<td class="num"><button class="btn btn-secondary mini" data-edit-emp="' + e.id + '">Edit</button></td></tr>').join("") + '</tbody></table></div>' +
-    (openInv.length ? '<p class="hint">Pending invitations: ' + openInv.map(i => esc(i.name || "someone") + (i.phone ? " (phone)" : "") + ", " + esc(fmtDate(dayKey(i.created)))).join(" · ") + '</p>' : "") +
+    (openInv.length ? '<p class="hint">Pending invitations: ' + openInv.map(i => esc(i.name || "someone") + (i.email ? " (" + esc(i.email) + ")" : "") + (i.phone ? " (phone)" : "") + ", sent " + esc(fmtDate(dayKey(i.created)))).join(" · ") + '</p>' : "") +
     '<details class="more"><summary>Add an employee without an email invitation</summary><div><p class="muted">Makes the account and gives you a temporary PIN to hand them. They pick their own PIN the first time they sign in.</p><div><button class="btn btn-secondary" type="button" id="add-emp">Add employee</button></div></div></details></div>' +
     '<div class="card"><div class="page-head"><div class="card-head"><h3>Computers and phones</h3><p class="muted">Only these devices can use the time clock. Remove any that are no longer in use.</p></div><button class="btn btn-secondary" type="button" id="connect-pc">Connect another office computer</button></div>' +
     (dv.devices.length ? '<div class="list">' + dv.devices.sort((a, b) => a.created - b.created).map(d => '<div class="item-row"><div><span class="t">' + esc(d.label) + (d.emp ? " · " + esc(nameOf(d.emp)) : "") + '</span><span class="s">' +
@@ -2427,20 +2440,25 @@ async function inviteDialog(role) {
   const dev = role === "device";
   const v = await ask({ title: dev ? "Connect another office computer" : "Invite an employee", wide: true, html: dev
     ? '<p class="muted">Creates a one-time link. Open it on the other office computer, then approve the computer here. An employee opening their own invitation email on a computer also connects it.</p>'
-    : '<div class="field"><label for="iname">Employee name (optional)</label><input type="text" id="iname" placeholder="First and last name"></div>' +
+    : '<div class="grid2"><div class="field"><label for="iname">Employee name</label><input type="text" id="iname" placeholder="First and last name"></div>' +
+      '<div class="field"><label for="imail">Employee email</label><input type="email" id="imail" placeholder="name@example.com" autocomplete="off"></div></div>' +
+      '<p class="hint">The invitation is emailed to them. Leave the email blank to copy the link and send it yourself (for example, by text).</p><p class="err" id="ierr"></p>' +
       '<label class="check"><input type="checkbox" id="iphone"><span><b>Field employee who clocks in on their own phone</b><span class="hint">For example, a laborer on job sites. Their phone connects automatically, and only they can sign in on it.</span></span></label>',
-    buttons: [{ label: "Cancel", value: false }, { label: "Create link", value: true, kind: "btn-primary" }] });
+    buttons: [{ label: "Cancel", value: false }, { label: dev ? "Create link" : "Send invitation", value: true, kind: "btn-primary", check: () => {
+      const m = $("#imail") ? $("#imail").value.trim() : ""; if (m && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(m)) { $("#ierr").textContent = "Enter a valid email address, or leave it blank."; return false; } return true; } }] });
   if (!v) return;
-  const name = $("#iname") ? $("#iname").value.trim() : "", phone = $("#iphone") ? $("#iphone").checked : false;
-  let r; try { r = await api("invite", { role: dev ? "device" : "employee", phone, name }); } catch (e) { return showError(e); }
+  const name = $("#iname") ? $("#iname").value.trim() : "", phone = $("#iphone") ? $("#iphone").checked : false, email = $("#imail") ? $("#imail").value.trim() : "";
+  if (email && !D.serverVersion) { try { D.serverVersion = (await api("hello")).version || 1; } catch (_) {} }
+  const viaServer = !!email && D.serverVersion >= 5;
+  let r; try { r = await api("invite", { role: dev ? "device" : "employee", phone, name, email: viaServer ? email : "", site: location.origin + location.pathname.replace(/index\.html$/, ""), server: MOCK ? "mock" : Conn.url }); } catch (e) { return showError(e); }
   const link = joinLink(r.code);
   const first = name.split(" ")[0];
   const body = dev ? "Open this link on the office computer to connect it to the Masterpiece Time Clock:\n\n" + link
     : "Hi" + (first ? " " + first : "") + ",\n\nYou've been invited to the Masterpiece Time Clock. " + (phone ? "Open this link on your phone" : "Open this link on an office computer") + ", then create your account with your name, position and a 6-digit PIN:\n\n" + link + "\n\nThe link can be used once to create your account. After that, select your name on the time clock and enter your PIN." + (phone ? "\n\nTip: add the page to your home screen for quick access." : "");
-  await logChange(dev ? "Created a link to connect another office computer" : "Invited " + (name || "an employee") + (phone ? " (phone)" : ""));
-  await ask({ title: dev ? "Connection link ready" : "Invitation ready", wide: true, html: '<div class="field"><label for="il">Link</label><input type="text" id="il" readonly value="' + esc(link) + '"></div>' +
+  await logChange(dev ? "Created a link to connect another office computer" : "Invited " + (name || "an employee") + (r.sent ? " by email (" + r.sent + ")" : "") + (phone ? " (phone)" : ""));
+  await ask({ title: r.sent ? "Invitation sent" : dev ? "Connection link ready" : "Invitation ready", wide: true, html: (r.sent ? '<p>The invitation was emailed to <b>' + esc(r.sent) + '</b>. Ask them to check their spam folder if it doesn\'t arrive within a few minutes. The link below is a backup.</p>' : "") + '<div class="field"><label for="il">Link</label><input type="text" id="il" readonly value="' + esc(link) + '"></div>' +
     '<p class="hint">' + (dev ? "The link works on one computer." : "The link creates one account. Opening it on another office computer only requests approval for that computer.") + '</p>' +
-    '<div class="row"><a class="btn btn-primary" id="mail" href="mailto:?subject=' + encodeURIComponent(dev ? "Connect this computer to the Masterpiece Time Clock" : "Your Masterpiece Time Clock invitation") + '&body=' + encodeURIComponent(body) + '">Send email</a><button class="btn btn-secondary" type="button" id="copy">Copy link</button></div>',
+    '<div class="row start">' + (r.sent ? "" : '<a class="btn btn-primary" id="mail" href="mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent(dev ? "Connect this computer to the Masterpiece Time Clock" : "Your Masterpiece Time Clock invitation") + '&body=' + encodeURIComponent(body) + '">Send from my email</a>') + '<button class="btn btn-secondary" type="button" id="copy">Copy link</button></div>',
     buttons: [{ label: "Done", value: true, kind: "btn-secondary" }],
     onOpen: () => { $("#copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(link); toast("Copied."); } catch (_) { $("#il").select(); } }); } });
   go("manage", { tab: "team" });
