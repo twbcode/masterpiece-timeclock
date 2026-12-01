@@ -1192,7 +1192,7 @@ function MpcMockServer(ns) {
 (() => {
 "use strict";
 /* ================================================================ basics */
-const APP_VERSION = "2.5.0";
+const APP_VERSION = "2.5.1";
 const ROOT_NAME = "Masterpiece Time Clock";
 const SEAL_SALT = "mpc-timeclock-seal-v1";
 const OT_LIMIT = 40;                       // hours worked in a week before overtime
@@ -1764,7 +1764,7 @@ async function viewHome() {
     if (!!b.device.phone !== !!Conn.phone) { Conn.phone = !!b.device.phone; saveConn(); }
     if (b.device.phone && b.people.length === 1) return go("signin", { id: b.people[0].id, phone: true });
     const now = new Date();
-    view().innerHTML = (D.serverVersion && D.serverVersion < 4 ? '<div class="note warn" style="margin-bottom:14px"><b>Server update required</b><span>Some features won\'t work until the owner updates the server code in Apps Script and deploys a new version (Deploy → Manage deployments → Edit → New version).</span></div>' : "") + '<div class="now"><div class="now-time" id="now-time">' + fmtTime(now) + '</div><div class="now-date">' + esc(fmtLong(dayKey(now))) + '</div></div>' +
+    view().innerHTML = (D.serverVersion && D.serverVersion < 5 ? '<div class="note warn" style="margin-bottom:14px"><b>Server update required</b><span>Some features won\'t work until the owner updates the server code in Apps Script and deploys a new version (Deploy → Manage deployments → Edit → New version).</span></div>' : "") + '<div class="now"><div class="now-time" id="now-time">' + fmtTime(now) + '</div><div class="now-date">' + esc(fmtLong(dayKey(now))) + '</div></div>' +
       (b.people.length ? '<div class="card-head" style="text-align:center"><h3>Select your name to clock in or out</h3></div>' : '<div class="empty"><b>No employees yet</b><span class="muted">Managers can invite employees from the Team page.</span></div>') +
       '<div class="tiles">' + b.people.map(e => {
         const chip = !e.hourly ? '<span class="chip out">Manager</span>' : e.inSince ? '<span class="chip in">In since ' + fmtTime(e.inSince) + '</span>' : '<span class="chip out">Out</span>';
