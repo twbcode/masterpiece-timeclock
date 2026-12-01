@@ -404,6 +404,9 @@ a.loc .ico { flex: none; }
 .tbl td:first-child b { white-space: nowrap; }
 .punches { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .hol-yr { font-size: 14px; font-weight: 700; color: var(--muted); margin: 6px 0 -4px; text-transform: uppercase; letter-spacing: .04em; }
+.idle-warn { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 1000; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: center;
+  max-width: calc(100vw - 32px); padding: 12px 16px; border-radius: 12px; background: var(--ink, #1d2a26); color: #fff; box-shadow: 0 10px 30px rgba(0,0,0,.25); font-size: 15px; }
+.idle-warn[hidden] { display: none; }
 
 </style>
 
@@ -1172,11 +1175,11 @@ function MpcMockServer(ns) {
 (() => {
 "use strict";
 /* ================================================================ basics */
-const APP_VERSION = "2.3.1";
+const APP_VERSION = "2.3.2";
 const ROOT_NAME = "Masterpiece Time Clock";
 const SEAL_SALT = "mpc-timeclock-seal-v1";
 const OT_LIMIT = 40;                       // hours worked in a week before overtime
-const IDLE_EMP = 90, IDLE_ADMIN = 600;     // seconds before an idle sign-in is signed out
+const IDLE_EMP = 90, IDLE_ADMIN = 1800, IDLE_WARN = 60;     // seconds before an idle sign-in is signed out (employees / manager pages), and the warning before it
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1486,13 +1489,23 @@ setInterval(() => { if (S.emp && !dlg.open && !document.hidden) syncNow().then(r
 
 /* ================================================================ session (shared office computers) */
 const S = { emp: null, tok: null, pin: false, last: Date.now() };
-const touch = () => { S.last = Date.now(); };
-["pointerdown", "keydown"].forEach(t => document.addEventListener(t, touch, true));
+const idleBar = document.createElement("div"); idleBar.id = "idle-warn"; idleBar.className = "idle-warn no-print"; idleBar.hidden = true; idleBar.setAttribute("role", "alert");
+idleBar.innerHTML = '<span id="idle-msg"></span><button class="btn btn-primary mini" type="button" id="idle-stay">Stay signed in</button>';
+document.body.appendChild(idleBar);
+const touch = () => { S.last = Date.now(); if (!idleBar.hidden) idleBar.hidden = true; };
+["pointerdown", "keydown", "wheel", "touchstart", "scroll"].forEach(t => document.addEventListener(t, touch, { capture: true, passive: true }));
+let lastMove = 0; document.addEventListener("mousemove", () => { const n = Date.now(); if (n - lastMove > 5000) { lastMove = n; touch(); } }, { passive: true });
+$("#idle-stay").addEventListener("click", touch);
 setInterval(() => {
-  if (!S.emp) return;
+  if (!S.emp) { idleBar.hidden = true; return; }
+  const host = dlg.open ? dlg : document.body; if (idleBar.parentNode !== host) host.appendChild(idleBar);   // an open dialog sits above everything else
   const limit = (S.emp.admin && !S.pin ? IDLE_ADMIN : IDLE_EMP) * 1000 * ($("#dlg").open ? 2 : 1);
-  if (Date.now() - S.last > limit) { signOut(); toast("Signed out due to inactivity."); }
-}, 5000);
+  const left = Math.ceil((limit - (Date.now() - S.last)) / 1000);
+  if (left <= 0) { idleBar.hidden = true; signOut(); toast("Signed out due to inactivity."); return; }
+  const warnAt = Math.min(IDLE_WARN, Math.floor(limit / 3000));   // the last minute (the last 30 seconds on a quick clock-in)
+  if (left <= warnAt) { $("#idle-msg").textContent = "For security, you'll be signed out in " + left + " second" + (left === 1 ? "" : "s") + " due to inactivity."; idleBar.hidden = false; }
+  else idleBar.hidden = true;
+}, 1000);
 function signIn(emp) { S.emp = emp; touch(); paintBar(); refreshBell().catch(() => {}); }
 function signOut() { const t = S.tok; S.emp = null; S.tok = null; S.pin = false; Mirror.clear(); paintBar(); if (t) api("logout", { tok: t }).catch(() => {}); go("home"); }
 function paintBar() {
